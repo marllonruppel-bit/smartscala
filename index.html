@@ -19,7 +19,7 @@ const SUPABASE_URL='https://cmzovdnubhrrihoiqxmz.supabase.co';
 const SUPABASE_KEY='sb_publishable_A9ZnumcB-liSB6QRCitEow_poPqlkAT';
 const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
 const COMPANY_ID='468fba57-db24-4dab-b38b-8a269fd55823';
-let user=null, isMaster=false, companyId=COMPANY_ID, staff=[], leaves=[], monthEntries=[];
+let user=null, isMaster=false, companyId=COMPANY_ID, staff=[], leaves=[], monthEntries=[], activeScheduleId=null, sectorNames={}, positionNames={};
 const $=id=>document.getElementById(id);
 function msg(id,text,ok=false){$(id).innerHTML='<div class="'+(ok?'ok':'error')+'">'+esc(text)+'</div>'}
 function esc(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -30,23 +30,43 @@ async function logout(){await db.auth.signOut();location.reload()}
 async function start(u){user=u;const {data:admin}=await db.from('platform_admins').select('user_id').eq('user_id',u.id).maybeSingle();isMaster=!!admin;
  if(!isMaster){const {data:m,error}=await db.from('company_members').select('company_id,role').eq('user_id',u.id).limit(1).maybeSingle();if(error||!m){await db.auth.signOut();return msg('authMsg','Esta conta não possui acesso autorizado ao SmartEscala.');}companyId=m.company_id;}
  $('login').classList.add('hidden');$('app').classList.remove('hidden');$('userBox').classList.remove('hidden');$('who').textContent=u.email;$('roleText').textContent=isMaster?'Administrador Master':'Gerente · Supermercado Gabão';$('roleText2').textContent=$('roleText').textContent;await loadAll()}
-async function loadAll(){await loadStaff();await loadLeaves();render()}
+async function loadAll(){await loadStaff();await loadLeaves();await loadLookups();render()}
+async function loadLookups(){sectorNames={};positionNames={};let a=await db.from('sectors').select('id,name').eq('company_id',companyId);if(a.error){msg('staffMsg',a.error.message);return}for(const x of (a.data||[]))sectorNames[x.id]=x.name;let b=await db.from('positions').select('id,name').eq('company_id',companyId);if(b.error){msg('staffMsg',b.error.message);return}for(const x of (b.data||[]))positionNames[x.id]=x.name}
 async function loadStaff(){let q=db.from('employees').select('*').eq('company_id',companyId).order('name');let {data,error}=await q;if(error){msg('staffMsg',error.message);return}staff=data||[]}
 async function loadLeaves(){let {data,error}=await db.from('absences').select('*').eq('company_id',companyId).order('start_date');if(error){msg('leaveMsg',error.message);return}leaves=data||[]}
 async function addStaff(){let name=$('nm').value.trim();if(!name)return msg('staffMsg','Informe o nome do funcionário.');let sectorName=$('st').value.trim(),positionName=$('fn').value.trim(),sector_id=null,position_id=null;
- if(sectorName){let r=await db.from('sectors').upsert({company_id:companyId,name:sectorName},{onConflict:'company_id,name'}).select('id').single();if(r.error)return msg('staffMsg',r.error.message);sector_id=r.data.id}
- if(positionName){let r=await db.from('positions').upsert({company_id:companyId,name:positionName},{onConflict:'company_id,name'}).select('id').single();if(r.error)return msg('staffMsg',r.error.message);position_id=r.data.id}
+ if(sectorName){let r=await db.from('sectors').select('id').eq('company_id',companyId).eq('name',sectorName).limit(1).maybeSingle();if(r.error)return msg('staffMsg',r.error.message);if(r.data)sector_id=r.data.id;else{let ins=await db.from('sectors').insert({company_id:companyId,name:sectorName}).select('id').single();if(ins.error)return msg('staffMsg',ins.error.message);sector_id=ins.data.id}}
+ if(positionName){let r=await db.from('positions').select('id').eq('company_id',companyId).eq('name',positionName).limit(1).maybeSingle();if(r.error)return msg('staffMsg',r.error.message);if(r.data)position_id=r.data.id;else{let ins=await db.from('positions').insert({company_id:companyId,name:positionName}).select('id').single();if(ins.error)return msg('staffMsg',ins.error.message);position_id=ins.data.id}}
  const {error}=await db.from('employees').insert({company_id:companyId,name,sector_id,position_id,admission_date:$('admission').value||null,sunday_eligible:$('eligible').value==='true'});if(error)return msg('staffMsg',error.message);$('nm').value=$('st').value=$('fn').value=$('admission').value='';await loadAll();msg('staffMsg','Funcionário cadastrado.',true)}
 async function addLeave(){let person=$('person').value,from=$('from').value,to=$('to').value;if(!person||!from||!to||to<from)return msg('leaveMsg','Selecione funcionário e período válido.');const {error}=await db.from('absences').insert({company_id:companyId,employee_id:person,type:$('kind').value,start_date:from,end_date:to,notes:$('notes').value});if(error)return msg('leaveMsg',error.message);$('notes').value='';await loadAll();msg('leaveMsg','Período salvo.',true)}
 function render(){ $('nStaff').textContent=staff.length;let today=new Date().toISOString().slice(0,10);$('nLeave').textContent=leaves.filter(x=>x.start_date<=today&&x.end_date>=today).length;
- $('staffRows').innerHTML='<tr><th>Nome</th><th>Setor</th><th>Função</th><th>Rodízio</th></tr>'+staff.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.sector_id||'—')}</td><td>${esc(x.position_id||'—')}</td><td>${x.sunday_eligible?'Sim':'Não'}</td></tr>`).join('');
+ $('staffRows').innerHTML='<tr><th>Nome</th><th>Setor</th><th>Função</th><th>Rodízio</th></tr>'+staff.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(sectorNames[x.sector_id]||'—')}</td><td>${esc(positionNames[x.position_id]||'—')}</td><td>${x.sunday_eligible?'Sim':'Não'}</td></tr>`).join('');
  $('person').innerHTML='<option value="">Selecione</option>'+staff.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('');
  $('leaveRows').innerHTML='<tr><th>Funcionário</th><th>Tipo</th><th>Período</th></tr>'+leaves.map(x=>`<tr><td>${esc(staff.find(s=>s.id===x.employee_id)?.name||'—')}</td><td>${x.type==='vacation'?'Férias':x.type==='medical'?'Atestado':'Outro'}</td><td>${x.start_date} a ${x.end_date}</td></tr>`).join('');
  const sectors=[...new Set(staff.map(x=>x.sector_id).filter(Boolean))];$('sectorFilter').innerHTML='<option value="">Todos</option>'+sectors.map(x=>`<option value="${x}">${esc(x)}</option>`).join('');drawMonth()}
-async function drawMonth(){if(!$('monthTable'))return;let v=$('monthPick').value||'2027-01',[y,m]=v.split('-').map(Number),n=new Date(y,m,0).getDate();let start=`${v}-01`,end=`${v}-${String(n).padStart(2,'0')}`;
- let {data,error}=await db.from('schedule_entries').select('*').eq('company_id',companyId).gte('work_date',start).lte('work_date',end);if(error){$('monthMsg').textContent=error.message;return}monthEntries=data||[];let filter=$('sectorFilter').value,list=staff.filter(f=>!filter||f.sector_id===filter);
+async function ensureMonthlySchedule(monthValue){
+ const referenceMonth=monthValue+'-01';
+ let q=await db.from('monthly_schedules').select('id').eq('company_id',companyId).eq('reference_month',referenceMonth).limit(1).maybeSingle();
+ if(q.error)throw q.error;
+ if(q.data){activeScheduleId=q.data.id;return activeScheduleId}
+ let ins=await db.from('monthly_schedules').insert({company_id:companyId,reference_month:referenceMonth,status:'draft'}).select('id').single();
+ if(ins.error)throw ins.error;activeScheduleId=ins.data.id;return activeScheduleId;
+}
+async function drawMonth(){
+ if(!$('monthTable'))return;
+ let v=$('monthPick').value||'2027-01',[y,m]=v.split('-').map(Number),n=new Date(y,m,0).getDate();
+ let start=`${v}-01`,end=`${v}-${String(n).padStart(2,'0')}`;
+ try{await ensureMonthlySchedule(v);let {data,error}=await db.from('schedule_entries').select('*').eq('company_id',companyId).eq('schedule_id',activeScheduleId).gte('work_date',start).lte('work_date',end);if(error)throw error;monthEntries=data||[]}
+ catch(error){$('monthMsg').textContent='Não foi possível carregar a escala: '+(error.message||error);return}
+ let filter=$('sectorFilter').value,list=staff.filter(f=>!filter||f.sector_id===filter);
  let out='<tr><th>Funcionário</th>'+Array.from({length:n},(_,i)=>`<th>${i+1}</th>`).join('')+'</tr>';
- list.forEach(f=>{out+=`<tr><td>${esc(f.name)}</td>`;for(let d=1;d<=n;d++){let date=`${v}-${String(d).padStart(2,'0')}`,a=leaves.find(x=>x.employee_id===f.id&&x.start_date<=date&&x.end_date>=date),e=monthEntries.find(x=>x.employee_id===f.id&&x.work_date===date),mark=a?(a.type==='vacation'?'X':'A'):(e?(e.code==='off'?'F':'·'):'·'),cls=mark==='F'?'off':mark==='X'?'vac':mark==='A'?'abs':'';out+=`<td class="cell ${cls}" onclick="toggleMark('${f.id}','${date}')">${mark}</td>`}out+='</tr>'});$('monthTable').innerHTML=out}
-async function toggleMark(emp,date){if(leaves.some(a=>a.employee_id===emp&&a.start_date<=date&&a.end_date>=date))return alert('Dia bloqueado por férias/afastamento.');let e=monthEntries.find(x=>x.employee_id===emp&&x.work_date===date);let code=e&&e.code==='off'?'work':'off';let payload={company_id:companyId,employee_id:emp,work_date:date,code};let {error}=e?await db.from('schedule_entries').update({code}).eq('id',e.id):await db.from('schedule_entries').insert(payload);if(error){$('monthMsg').textContent=error.message;return}await drawMonth()}
+ list.forEach(f=>{out+=`<tr><td>${esc(f.name)}</td>`;for(let d=1;d<=n;d++){let date=`${v}-${String(d).padStart(2,'0')}`,a=leaves.find(x=>x.employee_id===f.id&&x.start_date<=date&&x.end_date>=date),e=monthEntries.find(x=>x.employee_id===f.id&&x.work_date===date),mark=a?(a.type==='vacation'?'X':'A'):(e?(e.code==='off'?'F':'·'):'·'),cls=mark==='F'?'off':mark==='X'?'vac':mark==='A'?'abs':'';out+=`<td class="cell ${cls}" onclick="toggleMark('${f.id}','${date}')">${mark}</td>`}out+='</tr>'});
+ $('monthTable').innerHTML=out;$('monthMsg').textContent='';
+}
+async function toggleMark(emp,date){
+ if(leaves.some(a=>a.employee_id===emp&&a.start_date<=date&&a.end_date>=date))return alert('Dia bloqueado por férias/afastamento.');
+ try{let v=$('monthPick').value||'2027-01';await ensureMonthlySchedule(v);let e=monthEntries.find(x=>x.employee_id===emp&&x.work_date===date),code=e&&e.code==='off'?'work':'off';let result=e?await db.from('schedule_entries').update({code}).eq('id',e.id):await db.from('schedule_entries').insert({company_id:companyId,schedule_id:activeScheduleId,employee_id:emp,work_date:date,code});if(result.error)throw result.error;await drawMonth()}
+ catch(error){$('monthMsg').textContent='Não foi possível salvar a alteração: '+(error.message||error)}
+}
 db.auth.getSession().then(async({data})=>{if(data.session)await start(data.session.user)});
 </script></body></html>
